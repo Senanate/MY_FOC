@@ -1,0 +1,25 @@
+# Keil MDK-ARM build outputs & user UI state
+MDK-ARM/MY_FOC/
+MDK-ARM/DebugConfig/
+*.o
+*.d
+*.crf
+*.axf
+*.hex
+*.bin
+*.elf
+*.map
+*.lnp
+*.lst
+*.htm
+*.dep
+*.sct
+*.bak
+*.log
+*.uvguix.*
+*.scvd
+JLinkLog.txt
+JLinkSettings.ini
+
+# STM32CubeMX local metadata
+.mxproject
