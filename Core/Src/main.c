@@ -112,7 +112,7 @@ int main(void)
     if (dt_us >= 500) // 每 500 us (2 kHz) 刷新一次电角度
     {
       last_us = now_us;
-      velocity_openloop(6.28f, dt_us * 1e-6f); // 6.28 rad/s = 1 圈/秒
+      velocity_openloop(1.5f, dt_us * 1e-6f); // 6.28 rad/s = 1 圈/秒
       if (++led_cnt >= 1000) // 每 0.5 s 翻转 LED0 作为心跳指示
       {
         led_cnt = 0;

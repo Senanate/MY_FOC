@@ -5,7 +5,7 @@
 #define SQRT3_2     0.8660254f // sqrt(3)/2
 
 #define U_DC        12.0f   // 母线电压 (V)
-#define U_LIMIT     1.5f    // 开环相电压 (V)：云台电机 1.5~2.5V；航模低阻电机先从 0.4~0.8V 试！
+#define U_LIMIT     3.0f    // 开环相电压 (V)：云台电机 1.5~2.5V；航模低阻电机先从 0.4~0.8V 试！
 #define POLE_PAIRS  7       // 电机极对数（2804/2204 云台电机通常为 7）
 
 static float shaft_angle = 0.0f;
