@@ -18,12 +18,14 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "i2c.h"
 #include "tim.h"
 #include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "foc.h"
+#include "as5600.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -44,7 +46,11 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-
+volatile uint16_t          g_raw_angle  = 0;      /**< 原始角度 0 ~ 4095（供 Keil Watch 观察） */
+volatile float             g_angle_deg  = 0.0f;   /**< 单圈机械角度 0 ~ 360° */
+volatile float             g_angle_rad  = 0.0f;   /**< 多圈累计机械角度 (rad) */
+volatile uint8_t           g_mag_status = 0;      /**< 磁铁状态 0x0B（正常为 0x20） */
+volatile HAL_StatusTypeDef g_i2c_ret    = HAL_OK; /**< I2C 读取返回值（0=HAL_OK） */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -89,13 +95,15 @@ int main(void)
   MX_GPIO_Init();
   MX_TIM2_Init();
   MX_TIM3_Init();
+  MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
   HAL_TIM_Base_Start(&htim3);
-  HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);
-  HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_2);
-  HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_3);
-  HAL_GPIO_WritePin(DRV_EN_GPIO_Port, DRV_EN_Pin, GPIO_PIN_SET);
-
+  // HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);
+  // HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_2);
+  // HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_3);
+  // HAL_GPIO_WritePin(DRV_EN_GPIO_Port, DRV_EN_Pin, GPIO_PIN_SET);
+  g_i2c_ret = as5600_init(); // 初始化 AS5600 多圈计数参考位置
+  as5600_read_status((uint8_t *)&g_mag_status);
   uint16_t last_us = __HAL_TIM_GET_COUNTER(&htim3);
   uint16_t led_cnt = 0;
   /* USER CODE END 2 */
@@ -109,14 +117,25 @@ int main(void)
     /* USER CODE BEGIN 3 */
     uint16_t now_us = __HAL_TIM_GET_COUNTER(&htim3);
     uint16_t dt_us  = (uint16_t)(now_us - last_us);
-    if (dt_us >= 500) // 每 500 us (2 kHz) 刷新一次电角度
+    if (dt_us >= 1000) /* 每 1 ms (1 kHz) 读取一次编码器 */
     {
+      uint16_t raw = 0;
+      float    rad = 0.0f;
       last_us = now_us;
-      velocity_openloop(1.5f, dt_us * 1e-6f); // 6.28 rad/s = 1 圈/秒
-      if (++led_cnt >= 1000) // 每 0.5 s 翻转 LED0 作为心跳指示
+
+      g_i2c_ret = as5600_get_angle(&rad, &raw);
+      if (g_i2c_ret == HAL_OK)
+      {
+        g_raw_angle = raw;
+        g_angle_deg = (float)raw * (360.0f / AS5600_CPR);
+        g_angle_rad = rad;
+      }
+
+      if (++led_cnt >= 500) /* 每 0.5 s 翻转 LED0 并顺便刷新一次磁铁状态 */
       {
         led_cnt = 0;
         HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
+        as5600_read_status((uint8_t *)&g_mag_status);
       }
     }
   }
