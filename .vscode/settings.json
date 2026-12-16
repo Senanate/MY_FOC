@@ -1,6 +1,7 @@
 {
     "files.associations": {
         "main.h": "c",
-        "compare": "c"
+        "compare": "c",
+        "as5600.h": "c"
     }
 }

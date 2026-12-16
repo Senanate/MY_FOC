@@ -51,6 +51,9 @@ volatile float             g_angle_deg  = 0.0f;   /**< 单圈机械角度 0 ~ 36
 volatile float             g_angle_rad  = 0.0f;   /**< 多圈累计机械角度 (rad) */
 volatile uint8_t           g_mag_status = 0;      /**< 磁铁状态 0x0B（正常为 0x20） */
 volatile HAL_StatusTypeDef g_i2c_ret    = HAL_OK; /**< I2C 读取返回值（0=HAL_OK） */
+volatile float             g_test_uq     = -0.6;       /**< 测试用的力矩指令 (V) */
+volatile float             g_target_deg = 0.0f;      /**< 目标角度 (°)，可在 Keil Watch 在线修改 */
+volatile HAL_StatusTypeDef g_align_ret  = HAL_ERROR; /**< 上电校准状态（0=HAL_OK） */ 
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -98,12 +101,21 @@ int main(void)
   MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
   HAL_TIM_Base_Start(&htim3);
-  // HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);
-  // HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_2);
-  // HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_3);
-  // HAL_GPIO_WritePin(DRV_EN_GPIO_Port, DRV_EN_Pin, GPIO_PIN_SET);
+  HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);
+  HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_2);
+  HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_3);
+  HAL_GPIO_WritePin(DRV_EN_GPIO_Port, DRV_EN_Pin, GPIO_PIN_SET);
+  set_phase_voltage(0.0f, 0.0f, 0.0f); // 上电后先输出 0 电压
   g_i2c_ret = as5600_init(); // 初始化 AS5600 多圈计数参考位置
   as5600_read_status((uint8_t *)&g_mag_status);
+  if(g_i2c_ret == HAL_OK)
+  {
+    g_align_ret = foc_align_sensor(); // 上电后先校准零电角度
+  }
+  if (g_align_ret != HAL_OK)
+  {
+    HAL_GPIO_WritePin(DRV_EN_GPIO_Port, DRV_EN_Pin, GPIO_PIN_RESET);
+  }
   uint16_t last_us = __HAL_TIM_GET_COUNTER(&htim3);
   uint16_t led_cnt = 0;
   /* USER CODE END 2 */
@@ -129,6 +141,10 @@ int main(void)
         g_raw_angle = raw;
         g_angle_deg = (float)raw * (360.0f / AS5600_CPR);
         g_angle_rad = rad;
+        if (g_align_ret == HAL_OK)
+        {
+          foc_set_torque(g_test_uq, rad);
+        }
       }
 
       if (++led_cnt >= 500) /* 每 0.5 s 翻转 LED0 并顺便刷新一次磁铁状态 */
