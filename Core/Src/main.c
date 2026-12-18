@@ -20,12 +20,14 @@
 #include "main.h"
 #include "i2c.h"
 #include "tim.h"
+#include "usart.h"
 #include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "foc.h"
 #include "as5600.h"
+#include "serial.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -98,6 +100,7 @@ int main(void)
   MX_TIM2_Init();
   MX_TIM3_Init();
   MX_I2C1_Init();
+  MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
   HAL_TIM_Base_Start(&htim3);                      /* 启动 TIM3 (1 us 计数) 用于 1 kHz 控制定时 */
   HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);        /* 启动三相 SVPWM 输出 */
@@ -164,6 +167,7 @@ int main(void)
         led_cnt = 0;
         HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
         as5600_read_status((uint8_t *)&g_mag_status);
+        printf("angle_deg: %.2f\r\n", g_angle_deg);
       }
     }
   }
