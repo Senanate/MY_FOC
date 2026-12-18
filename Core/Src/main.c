@@ -46,14 +46,13 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-volatile uint16_t          g_raw_angle  = 0;      /**< 原始角度 0 ~ 4095（供 Keil Watch 观察） */
-volatile float             g_angle_deg  = 0.0f;   /**< 单圈机械角度 0 ~ 360° */
-volatile float             g_angle_rad  = 0.0f;   /**< 多圈累计机械角度 (rad) */
-volatile uint8_t           g_mag_status = 0;      /**< 磁铁状态 0x0B（正常为 0x20） */
-volatile HAL_StatusTypeDef g_i2c_ret    = HAL_OK; /**< I2C 读取返回值（0=HAL_OK） */
-volatile float             g_test_uq     = -0.6;       /**< 测试用的力矩指令 (V) */
-volatile float             g_target_deg = 0.0f;      /**< 目标角度 (°)，可在 Keil Watch 在线修改 */
-volatile HAL_StatusTypeDef g_align_ret  = HAL_ERROR; /**< 上电校准状态（0=HAL_OK） */ 
+volatile uint16_t          g_raw_angle  = 0;         /**< 原始角度 0 ~ 4095（供 Keil Watch 观察） */
+volatile float             g_angle_deg  = 0.0f;      /**< 单圈机械角度 0 ~ 360° */
+volatile float             g_angle_rad  = 0.0f;      /**< 多圈累计机械角度 (rad) */
+volatile uint8_t           g_mag_status = 0;         /**< 磁铁状态 0x0B（正常为 0x20） */
+volatile HAL_StatusTypeDef g_i2c_ret    = HAL_OK;    /**< I2C 读取返回值（0=HAL_OK） */
+volatile float             g_target_deg = 0.0f;      /**< 锁定目标角度 (°)，可直接改初值或在 Keil Watch 在线修改 */
+volatile HAL_StatusTypeDef g_align_ret  = HAL_ERROR; /**< 上电校准状态（0=HAL_OK） */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -100,24 +99,28 @@ int main(void)
   MX_TIM3_Init();
   MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
-  HAL_TIM_Base_Start(&htim3);
-  HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);
+  HAL_TIM_Base_Start(&htim3);                      /* 启动 TIM3 (1 us 计数) 用于 1 kHz 控制定时 */
+  HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);        /* 启动三相 SVPWM 输出 */
   HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_2);
   HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_3);
-  HAL_GPIO_WritePin(DRV_EN_GPIO_Port, DRV_EN_Pin, GPIO_PIN_SET);
-  set_phase_voltage(0.0f, 0.0f, 0.0f); // 上电后先输出 0 电压
-  g_i2c_ret = as5600_init(); // 初始化 AS5600 多圈计数参考位置
+  HAL_GPIO_WritePin(DRV_EN_GPIO_Port, DRV_EN_Pin, GPIO_PIN_SET); /* 使能电机驱动芯片 */
+  set_phase_voltage(0.0f, 0.0f, 0.0f);             /* 先输出零相电压，防止使能瞬间冲击 */
+
+  g_i2c_ret = as5600_init();                       /* 初始化 AS5600 多圈计数参考位置 */
   as5600_read_status((uint8_t *)&g_mag_status);
-  if(g_i2c_ret == HAL_OK)
+  if (g_i2c_ret == HAL_OK)
   {
-    g_align_ret = foc_align_sensor(); // 上电后先校准零电角度
+    g_align_ret = foc_align_sensor();              /* 上电自动校准编码器方向与电角度零偏 */
   }
   if (g_align_ret != HAL_OK)
   {
+    /* 校准或编码器初始化失败时关闭驱动使能，避免失控 */
     HAL_GPIO_WritePin(DRV_EN_GPIO_Port, DRV_EN_Pin, GPIO_PIN_RESET);
   }
-  uint16_t last_us = __HAL_TIM_GET_COUNTER(&htim3);
-  uint16_t led_cnt = 0;
+
+  uint16_t last_us     = __HAL_TIM_GET_COUNTER(&htim3); /* 校准结束后再取起始时间戳，避免首拍 dt 异常 */
+  uint16_t led_cnt     = 0;
+  uint8_t  i2c_err_cnt = 0;                        /* 连续 I2C 通信失败计数，用于掉线断电保护 */
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -129,7 +132,7 @@ int main(void)
     /* USER CODE BEGIN 3 */
     uint16_t now_us = __HAL_TIM_GET_COUNTER(&htim3);
     uint16_t dt_us  = (uint16_t)(now_us - last_us);
-    if (dt_us >= 1000) /* 每 1 ms (1 kHz) 读取一次编码器 */
+    if (dt_us >= 1000U) /* 每 1 ms (1 kHz) 读取编码器并更新一次位置闭环 */
     {
       uint16_t raw = 0;
       float    rad = 0.0f;
@@ -138,16 +141,25 @@ int main(void)
       g_i2c_ret = as5600_get_angle(&rad, &raw);
       if (g_i2c_ret == HAL_OK)
       {
+        i2c_err_cnt = 0;
         g_raw_angle = raw;
         g_angle_deg = (float)raw * (360.0f / AS5600_CPR);
         g_angle_rad = rad;
+
         if (g_align_ret == HAL_OK)
         {
-          foc_set_torque(g_test_uq, rad);
+          /* 将目标角度 (°) 转为弧度，按实测周期 dt_us 执行位置闭环锁定 */
+          foc_position_lock(g_target_deg * (AS5600_TWO_PI / 360.0f), rad,
+                            (float)dt_us * 1e-6f);
         }
       }
+      else if (++i2c_err_cnt >= 20U)
+      {
+        /* 连续 20 ms 读不到编码器时切断相电压，防止直流锁死发热 */
+        set_phase_voltage(0.0f, 0.0f, 0.0f);
+      }
 
-      if (++led_cnt >= 500) /* 每 0.5 s 翻转 LED0 并顺便刷新一次磁铁状态 */
+      if (++led_cnt >= 500U) /* 每 0.5 s 翻转 LED0 作为运行心跳，并刷新磁铁状态 */
       {
         led_cnt = 0;
         HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);

@@ -5,9 +5,11 @@
 #include "main.h"
 #include "tim.h"
 
-void set_phase_voltage(float Uq, float Ud, float angle_el);
-void velocity_openloop(float target_vel, float Ts);
-void foc_set_torque(float uq, float angle_rad);
-HAL_StatusTypeDef foc_align_sensor(void);
-void foc_position_lock(float target_rad, float angle_rad, float Ts);
+void set_phase_voltage(float Uq, float Ud, float angle_el);       /* 输入 (Uq, Ud, 电角度) 输出三相 SVPWM */
+void velocity_openloop(float target_vel, float Ts);               /* 开环速度拖动测试 */
+void foc_set_torque(float uq, float angle_rad);                   /* 闭环换相力矩输出（需先校准） */
+HAL_StatusTypeDef foc_align_sensor(void);                         /* 上电自动校准编码器方向与电角度零偏 */
+void foc_position_lock(float target_rad, float angle_rad, float Ts); /* 单角度位置闭环锁定 (PD) */
+
 #endif
+

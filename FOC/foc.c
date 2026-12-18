@@ -1,22 +1,24 @@
 #include "foc.h"
 #include "as5600.h"
+
 #define TWO_PI      6.2831853f
-#define PWM_PERIOD  1440.0f
+#define PWM_PERIOD  1440.0f    // TIM2 ARR 计数值，对应 100% 占空比
 #define SQRT3_2     0.8660254f // sqrt(3)/2
 
 #define U_DC        12.0f   // 母线电压 (V)
-#define U_LIMIT     3.0f    // 开环相电压 (V)：云台电机 1.5~2.5V；航模低阻电机先从 0.4~0.8V 试！
-#define POLE_PAIRS  7       // 电机极对数（2804/2204 云台电机通常为 7）
-#define U_ALIGN     2.0f    // 校准相电压 (V)，首次测试建议 1.5~2.0V
-#define POS_KP      4.0f    // 位置比例增益 (V/rad)，从小往大调
-#define POS_KD      0.08f   // 速度阻尼增益 (V/(rad/s))，先设 0 试纯 P，微振再加大
-#define VEL_LPF_TF  0.010f  // 速度低通滤波时间常数 (s)
+#define U_LIMIT     2.0f    // 相电压限幅 (V)：先限在 1.5V，避免归位/反转电流拉垮限流电源
+#define POLE_PAIRS  7       // 电机极对数（2804 云台电机通常为 7）
+#define U_ALIGN     1.5f    // 校准相电压 (V)
+#define POS_KP      15.0f   // 位置外环比例增益 (rad/s per rad)：误差 1 rad -> 目标转速 10 rad/s
+#define VEL_LIMIT   8.0f    // 最大归位转速限制 (rad/s ≈ 57 RPM)，防止大角度归零过冲振荡
+#define VEL_KP      0.20f   // 速度内环比例/阻尼增益 (V per rad/s)，等效位置刚度 POS_KP * VEL_KP = 1.2 V/rad
+#define VEL_LPF_TF  0.005f  // 速度低通滤波时间常数 (s)，兼顾滤除量化噪声与减小相位滞后
 
-static float shaft_angle = 0.0f;
-static float s_zero_el    = 0.0f; //电角度零偏
-static float s_sensor_dir = 1.0f;//编码器方向
-static float s_prev_angle = 0.0f;
-static float s_vel_filt   = 0.0f;
+static float shaft_angle  = 0.0f; // 开环模式累计机械角度 (rad)
+static float s_zero_el    = 0.0f; // 电角度零偏 (rad)，由 foc_align_sensor() 校准得到
+static float s_sensor_dir = 1.0f; // 编码器方向 (+1/-1)，确保闭环换相为负反馈
+static float s_prev_angle = 0.0f; // 上一周期机械角度 (rad)，用于差分求角速度
+static float s_vel_filt   = 0.0f; // 低通滤波后的机械角速度 (rad/s)
 
 
 // 角度归一化到 [0, 2*PI)
@@ -142,9 +144,36 @@ HAL_StatusTypeDef foc_align_sensor(void)
     return HAL_OK;
 }
 
-// 闭环换相力矩输出（力矩验真阶段直接调用此函数）
+// 闭环换相力矩输出：将目标力矩电压 uq 施加在与转子磁场正交的 q 轴上
 void foc_set_torque(float uq, float angle_rad)
 {
+    // 机械角换算为真实电角度，并乘以 s_sensor_dir 保证传感器反向时仍为负反馈
     float angle_el = normalize_angle(s_sensor_dir * (float)POLE_PAIRS * angle_rad - s_zero_el);
     set_phase_voltage(s_sensor_dir * uq, 0.0f, angle_el);
+}
+
+// 位置闭环锁定：PD 控制，将转子锁定在 target_rad 对应的机械角度
+void foc_position_lock(float target_rad, float angle_rad, float Ts)
+{
+    // 保护采样周期，避免异常间隔导致微分项突变
+    if (Ts <= 0.0f || Ts > 0.05f)
+    {
+        Ts = 0.001f;
+    }
+
+    // 差分估算机械角速度并一阶低通滤波，抑制 AS5600 12 位量化毛刺
+    float vel_raw = (angle_rad - s_prev_angle) / Ts;
+    s_prev_angle  = angle_rad;
+    s_vel_filt   += (Ts / (VEL_LPF_TF + Ts)) * (vel_raw - s_vel_filt);//一阶滤波速度
+
+    // 位置外环 P（带限速）+ 速度内环 P：线性区内等价于高阻尼 PD，大误差时限速防过冲与大电流
+    float pos_err    = target_rad - angle_rad;
+    float vel_target = POS_KP * pos_err;
+    if (vel_target >  VEL_LIMIT) vel_target =  VEL_LIMIT;
+    if (vel_target < -VEL_LIMIT) vel_target = -VEL_LIMIT;
+
+    float uq = VEL_KP * (vel_target - s_vel_filt);
+
+    // 复用闭环换相输出（内部已做方向修正与 U_LIMIT 限幅）
+    foc_set_torque(uq, angle_rad);
 }
