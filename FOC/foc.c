@@ -1,5 +1,6 @@
 #include "foc.h"
 #include "as5600.h"
+#include "filter.h"
 
 #define TWO_PI      6.2831853f
 #define PWM_PERIOD  1440.0f    // TIM2 ARR 计数值，对应 100% 占空比
@@ -17,8 +18,8 @@
 static float shaft_angle  = 0.0f; // 开环模式累计机械角度 (rad)
 static float s_zero_el    = 0.0f; // 电角度零偏 (rad)，由 foc_align_sensor() 校准得到
 static float s_sensor_dir = 1.0f; // 编码器方向 (+1/-1)，确保闭环换相为负反馈
-static float s_prev_angle = 0.0f; // 上一周期机械角度 (rad)，用于差分求角速度
-static float s_vel_filt   = 0.0f; // 低通滤波后的机械角速度 (rad/s)
+static float           s_prev_angle = 0.0f;                  // 上一周期机械角度 (rad)，用于差分求角速度
+static LowPassFilter_t s_vel_lpf    = {VEL_LPF_TF, 0.0f};    // 速度一阶低通滤波器
 
 
 // 角度归一化到 [0, 2*PI)
@@ -138,7 +139,7 @@ HAL_StatusTypeDef foc_align_sensor(void)
     // 此时定子 d 轴在 2*PI (即 0° 电角度)，记录电角度零偏并初始化滤波状态
     s_zero_el    = normalize_angle(s_sensor_dir * (float)POLE_PAIRS * angle_b);
     s_prev_angle = angle_b;
-    s_vel_filt   = 0.0f;
+    lpf_init(&s_vel_lpf, VEL_LPF_TF);
 
     set_phase_voltage(0.0f, 0.0f, 0.0f);//校准完成后立即泄压
     return HAL_OK;
@@ -162,9 +163,9 @@ void foc_position_lock(float target_rad, float angle_rad, float Ts)
     }
 
     // 差分估算机械角速度并一阶低通滤波，抑制 AS5600 12 位量化毛刺
-    float vel_raw = (angle_rad - s_prev_angle) / Ts;
-    s_prev_angle  = angle_rad;
-    s_vel_filt   += (Ts / (VEL_LPF_TF + Ts)) * (vel_raw - s_vel_filt);//一阶滤波速度
+    float vel_raw  = (angle_rad - s_prev_angle) / Ts;
+    s_prev_angle   = angle_rad;
+    float vel_filt = lpf_update(&s_vel_lpf, vel_raw, Ts);
 
     // 位置外环 P（带限速）+ 速度内环 P：线性区内等价于高阻尼 PD，大误差时限速防过冲与大电流
     float pos_err    = target_rad - angle_rad;
@@ -172,7 +173,7 @@ void foc_position_lock(float target_rad, float angle_rad, float Ts)
     if (vel_target >  VEL_LIMIT) vel_target =  VEL_LIMIT;
     if (vel_target < -VEL_LIMIT) vel_target = -VEL_LIMIT;
 
-    float uq = VEL_KP * (vel_target - s_vel_filt);
+    float uq = VEL_KP * (vel_target - vel_filt);
 
     // 复用闭环换相输出（内部已做方向修正与 U_LIMIT 限幅）
     foc_set_torque(uq, angle_rad);

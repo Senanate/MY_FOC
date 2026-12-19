@@ -505,6 +505,16 @@
               <FileType>5</FileType>
               <FilePath>..\FOC\foc.h</FilePath>
             </File>
+            <File>
+              <FileName>filter.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../FOC/filter.c</FilePath>
+            </File>
+            <File>
+              <FileName>filter.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>../FOC/filter.h</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
