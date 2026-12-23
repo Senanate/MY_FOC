@@ -10,10 +10,12 @@
  */
 #define CS_ADC_VREF        3.3f    /**< ADC 参考电压 VDDA (V)，与 INA240 的 VS/REF2 共用 3.3V */
 #define CS_ADC_MAX         4095.0f /**< 12 位 ADC 满量程码值 (2^12 - 1) */
-#define CS_SHUNT_OHM       0.01f   /**< 采样电阻阻值 R11(W相) / R12(V相) (Ω) */
-#define CS_AMP_GAIN        50.0f   /**< INA240A2 固定电压放大倍数 (V/V)，灵敏度 = 0.01 * 50 = 0.5 V/A */
-/**< 单 LSB 对应电流 (A/LSB)：3.3 / (4095 * 0.5) ≈ 0.0016117 A/LSB (约 620 LSB/A) */
-#define CS_ADC_TO_AMP      (CS_ADC_VREF / (CS_ADC_MAX * CS_SHUNT_OHM * CS_AMP_GAIN))
+#define CS_SHUNT_W_OHM     0.01265f /**< W 相 R11 等效阻值 (Ω)：10 mΩ 电阻 + 非开尔文走线约 2.3 mΩ（RMS 标定） */
+#define CS_SHUNT_V_OHM     0.0100f /**< V 相 R12 标称阻值 (Ω) */
+#define CS_AMP_GAIN        50.0f   /**< INA240A2 固定电压放大倍数 (V/V) */
+/**< 两相各自单 LSB 对应电流 (A/LSB)：Vref / (4095 * R_shunt * Gain) */
+#define CS_ADC_TO_AMP_W    (CS_ADC_VREF / (CS_ADC_MAX * CS_SHUNT_W_OHM * CS_AMP_GAIN))
+#define CS_ADC_TO_AMP_V    (CS_ADC_VREF / (CS_ADC_MAX * CS_SHUNT_V_OHM * CS_AMP_GAIN))
 
 #define CS_OFFSET_SAMPLES  128U    /**< 上电静态 0A 零偏校准的连续平均采样次数 */
 #define CS_ADC_TIMEOUT_MS  2U      /**< 单次注入组硬件转换等待超时 (ms)，防外设异常死等 */

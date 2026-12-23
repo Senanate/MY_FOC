@@ -132,8 +132,8 @@ HAL_StatusTypeDef inline_current_sense_read(InlineCurrentSense_t *out)
    *    => I = (raw - offset) * (Vref / 4095) / (R_shunt * Gain)
    *    原理图中 IN+ 接驱动端、IN- 接电机端，故正向差值直接对应电流流入电机
    */
-  out->iw = ((float)out->raw_w - s_off_w) * CS_ADC_TO_AMP;
-  out->iv = ((float)out->raw_v - s_off_v) * CS_ADC_TO_AMP;
+  out->iw = ((float)out->raw_w - s_off_w) * CS_ADC_TO_AMP_W;
+  out->iv = ((float)out->raw_v - s_off_v) * CS_ADC_TO_AMP_V;
 
   /* 3. 三相绕组中性点悬空满足基尔霍夫电流定律 Iu + Iv + Iw = 0，反推未采样的 U 相电流 */
   out->iu = -(out->iv + out->iw);

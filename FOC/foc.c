@@ -12,7 +12,7 @@
 #define U_ALIGN     1.5f    // 校准相电压 (V)
 #define POS_KP      15.0f   // 位置外环比例增益 (rad/s per rad)：误差 1 rad -> 目标转速 10 rad/s
 #define VEL_LIMIT   8.0f    // 最大归位转速限制 (rad/s ≈ 57 RPM)，防止大角度归零过冲振荡
-#define VEL_KP      0.25f   // 速度环比例增益 (V per rad/s)
+#define VEL_KP      0.3f   // 速度环比例增益 (V per rad/s)
 #define VEL_KI      1.50f   // 速度环积分增益 (V per rad)，消除稳态静差
 #define VEL_LPF_TF  0.010f  // 速度低通滤波时间常数 (s)，抑制 AS5600 12 位差分量化噪声
 

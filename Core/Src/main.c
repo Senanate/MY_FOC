@@ -62,7 +62,7 @@ volatile float             g_angle_deg  = 0.0f;      /**< 单圈机械角度 0 ~
 volatile float             g_angle_rad  = 0.0f;      /**< 多圈累计机械角度 (rad) */
 volatile uint8_t           g_mag_status = 0;         /**< 磁铁状态 0x0B（正常为 0x20） */
 volatile HAL_StatusTypeDef g_i2c_ret    = HAL_OK;    /**< I2C 读取返回值（0=HAL_OK） */
-volatile float             g_target_vel = 10.0f;      /**< 目标机械角速度 (rad/s，约 48 RPM)，可直接改初值或在 Keil Watch 在线修改 */
+volatile float             g_target_vel = 15.0f;      /**< 目标机械角速度 (rad/s，约 48 RPM)，可直接改初值或在 Keil Watch 在线修改 */
 volatile float             g_vel_rad    = 0.0f;      /**< 实测滤波后机械角速度 (rad/s) */
 volatile HAL_StatusTypeDef g_align_ret  = HAL_ERROR; /**< 上电校准状态（0=HAL_OK） */
 InlineCurrentSense_t       g_current    = {0};       /**< 两相原始 ADC 与三相电流 (A) */
