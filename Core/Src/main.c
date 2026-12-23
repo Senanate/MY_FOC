@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "adc.h"
 #include "i2c.h"
 #include "tim.h"
 #include "usart.h"
@@ -27,7 +28,9 @@
 /* USER CODE BEGIN Includes */
 #include "foc.h"
 #include "as5600.h"
+#include "InlineCurrentSense.h"
 #include "serial.h"
+#include "SEGGER_RTT.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -55,6 +58,8 @@ volatile uint8_t           g_mag_status = 0;         /**< 磁铁状态 0x0B（�
 volatile HAL_StatusTypeDef g_i2c_ret    = HAL_OK;    /**< I2C 读取返回值（0=HAL_OK） */
 volatile float             g_target_deg = 0.0f;      /**< 锁定目标角度 (°)，可直接改初值或在 Keil Watch 在线修改 */
 volatile HAL_StatusTypeDef g_align_ret  = HAL_ERROR; /**< 上电校准状态（0=HAL_OK） */
+InlineCurrentSense_t       g_current    = {0};       /**< 两相原始 ADC 与三相电流 (A) */
+volatile HAL_StatusTypeDef g_cs_ret     = HAL_ERROR; /**< ADC 电流采样返回值（0=HAL_OK） */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -101,7 +106,15 @@ int main(void)
   MX_TIM3_Init();
   MX_I2C1_Init();
   MX_USART1_UART_Init();
+  MX_ADC1_Init();
   /* USER CODE BEGIN 2 */
+  SEGGER_RTT_Init();
+  /* 此时 MX_GPIO_Init 已将 DRV_EN 拉低，驱动器高阻无电流，适合做 ADC 自校准与 0A 零偏标定 */
+  float off_w = 0.0f;
+  float off_v = 0.0f;
+  g_cs_ret = inline_current_sense_init(&off_w, &off_v);
+  printf("cs_init ret:%d off_w:%.1f off_v:%.1f\r\n", (int)g_cs_ret, off_w, off_v);
+
   HAL_TIM_Base_Start(&htim3);                      /* 启动 TIM3 (1 us 计数) 用于 1 kHz 控制定时 */
   HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);        /* 启动三相 SVPWM 输出 */
   HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_2);
@@ -162,12 +175,17 @@ int main(void)
         set_phase_voltage(0.0f, 0.0f, 0.0f);
       }
 
-      if (++led_cnt >= 500U) /* 每 0.5 s 翻转 LED0 作为运行心跳，并刷新磁铁状态 */
+      /* 每 1 ms 采样一次两相 ADC 原始值并换算三相电流（供 Keil Watch 与串口监控） */
+      g_cs_ret = inline_current_sense_read(&g_current);
+
+      if (++led_cnt >= 500U) /* 每 0.5 s 翻转 LED0 作为运行心跳，并刷新磁铁状态与串口输出 */
       {
         led_cnt = 0;
         HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
         as5600_read_status((uint8_t *)&g_mag_status);
-        printf("angle_deg: %.2f\r\n", g_angle_deg);
+        printf("angle:%.2f | raw W:%u V:%u | Iu:%.3f Iv:%.3f Iw:%.3f\r\n",
+               g_angle_deg, g_current.raw_w, g_current.raw_v,
+               g_current.iu, g_current.iv, g_current.iw);
       }
     }
   }
@@ -182,6 +200,7 @@ void SystemClock_Config(void)
 {
   RCC_OscInitTypeDef RCC_OscInitStruct = {0};
   RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+  RCC_PeriphCLKInitTypeDef PeriphClkInit = {0};
 
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
@@ -208,6 +227,12 @@ void SystemClock_Config(void)
   RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
 
   if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_2) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_ADC;
+  PeriphClkInit.AdcClockSelection = RCC_ADCPCLK2_DIV6;
+  if (HAL_RCCEx_PeriphCLKConfig(&PeriphClkInit) != HAL_OK)
   {
     Error_Handler();
   }

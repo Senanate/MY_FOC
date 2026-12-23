@@ -59,6 +59,10 @@ void Error_Handler(void);
 /* Private defines -----------------------------------------------------------*/
 #define DRV_EN_Pin GPIO_PIN_3
 #define DRV_EN_GPIO_Port GPIOA
+#define INA_W_Pin GPIO_PIN_4
+#define INA_W_GPIO_Port GPIOA
+#define INA_V_Pin GPIO_PIN_5
+#define INA_V_GPIO_Port GPIOA
 #define LED0_Pin GPIO_PIN_0
 #define LED0_GPIO_Port GPIOB
 
