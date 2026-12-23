@@ -12,14 +12,17 @@
 #define U_ALIGN     1.5f    // 校准相电压 (V)
 #define POS_KP      15.0f   // 位置外环比例增益 (rad/s per rad)：误差 1 rad -> 目标转速 10 rad/s
 #define VEL_LIMIT   8.0f    // 最大归位转速限制 (rad/s ≈ 57 RPM)，防止大角度归零过冲振荡
-#define VEL_KP      0.20f   // 速度内环比例/阻尼增益 (V per rad/s)，等效位置刚度 POS_KP * VEL_KP = 1.2 V/rad
-#define VEL_LPF_TF  0.005f  // 速度低通滤波时间常数 (s)，兼顾滤除量化噪声与减小相位滞后
+#define VEL_KP      0.25f   // 速度环比例增益 (V per rad/s)
+#define VEL_KI      1.50f   // 速度环积分增益 (V per rad)，消除稳态静差
+#define VEL_LPF_TF  0.010f  // 速度低通滤波时间常数 (s)，抑制 AS5600 12 位差分量化噪声
 
 static float shaft_angle  = 0.0f; // 开环模式累计机械角度 (rad)
 static float s_zero_el    = 0.0f; // 电角度零偏 (rad)，由 foc_align_sensor() 校准得到
 static float s_sensor_dir = 1.0f; // 编码器方向 (+1/-1)，确保闭环换相为负反馈
-static float           s_prev_angle = 0.0f;                  // 上一周期机械角度 (rad)，用于差分求角速度
-static LowPassFilter_t s_vel_lpf    = {VEL_LPF_TF, 0.0f};    // 速度一阶低通滤波器
+static float           s_prev_angle   = 0.0f;                 // 上一周期机械角度 (rad)，用于差分求角速度
+static uint8_t         s_vel_ready    = 0U;                   // s_prev_angle 是否已同步，防止掉线恢复首拍差分尖峰
+static float           s_vel_integral = 0.0f;                 // 速度环 PI 积分累计项 (V)
+static LowPassFilter_t s_vel_lpf      = {VEL_LPF_TF, 0.0f};   // 速度一阶低通滤波器
 
 
 // 角度归一化到 [0, 2*PI)
@@ -136,10 +139,11 @@ HAL_StatusTypeDef foc_align_sensor(void)
         return HAL_ERROR;
     }
 
-    // 此时定子 d 轴在 2*PI (即 0° 电角度)，记录电角度零偏并初始化滤波状态
-    s_zero_el    = normalize_angle(s_sensor_dir * (float)POLE_PAIRS * angle_b);
-    s_prev_angle = angle_b;
-    lpf_init(&s_vel_lpf, VEL_LPF_TF);
+    // 此时定子 d 轴在 2*PI (即 0° 电角度)，记录电角度零偏并初始化滤波/积分状态
+    s_zero_el      = normalize_angle(s_sensor_dir * (float)POLE_PAIRS * angle_b);
+    foc_velocity_reset();
+    s_prev_angle   = angle_b;
+    s_vel_ready    = 1U;
 
     set_phase_voltage(0.0f, 0.0f, 0.0f);//校准完成后立即泄压
     return HAL_OK;
@@ -177,4 +181,63 @@ void foc_position_lock(float target_rad, float angle_rad, float Ts)
 
     // 复用闭环换相输出（内部已做方向修正与 U_LIMIT 限幅）
     foc_set_torque(uq, angle_rad);
+}
+
+// 复位速度环内部状态（上电校准完成或通信故障断电后调用，防积分残留与首拍尖峰）
+void foc_velocity_reset(void)
+{
+    s_vel_integral = 0.0f;
+    s_vel_ready    = 0U;
+    lpf_init(&s_vel_lpf, VEL_LPF_TF);
+}
+
+// 闭环速度控制：带抗积分饱和的 PI 控制，将机械角速度稳在 target_vel (rad/s)
+float foc_velocity_control(float target_vel, float angle_rad, float Ts)
+{
+    if (Ts <= 0.0f || Ts > 0.05f)
+    {
+        Ts = 0.001f;
+    }
+
+    float vel_raw = 0.0f;
+    if (s_vel_ready)
+    {
+        vel_raw = (angle_rad - s_prev_angle) / Ts;
+    }
+    else
+    {
+        s_vel_ready = 1U;
+    }
+    s_prev_angle = angle_rad;
+
+    float vel_filt = lpf_update(&s_vel_lpf, vel_raw, Ts);
+    float vel_err  = target_vel - vel_filt;
+
+    float u_max_safe = U_DC * 0.577f;
+    float u_max      = (U_LIMIT < u_max_safe) ? U_LIMIT : u_max_safe;
+
+    float p_term = VEL_KP * vel_err;
+    float i_next = s_vel_integral + VEL_KI * vel_err * Ts;
+    if (i_next >  u_max) i_next =  u_max;
+    if (i_next < -u_max) i_next = -u_max;
+
+    // 条件积分抗饱和：输出限幅时仅允许向退饱和方向积分，防堵转松手猛冲
+    float uq = p_term + i_next;
+    if (uq > u_max)
+    {
+        uq = u_max;
+        if (vel_err < 0.0f) s_vel_integral = i_next;
+    }
+    else if (uq < -u_max)
+    {
+        uq = -u_max;
+        if (vel_err > 0.0f) s_vel_integral = i_next;
+    }
+    else
+    {
+        s_vel_integral = i_next;
+    }
+
+    foc_set_torque(uq, angle_rad);
+    return vel_filt;
 }

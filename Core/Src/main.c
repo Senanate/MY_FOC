@@ -35,7 +35,13 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
+typedef struct
+{
+  float   ch[5];    /* VOFA+ JustFloat 通道: Iu, Iv, Iw, target_vel, vel_rad */
+  uint8_t tail[4];  /* 固定帧尾 0x00, 0x00, 0x80, 0x7F */
+} RttJustFloatFrame_t;
 
+typedef char rtt_frame_size_assert[(sizeof(RttJustFloatFrame_t) == 24U) ? 1 : -1];
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -56,7 +62,8 @@ volatile float             g_angle_deg  = 0.0f;      /**< 单圈机械角度 0 ~
 volatile float             g_angle_rad  = 0.0f;      /**< 多圈累计机械角度 (rad) */
 volatile uint8_t           g_mag_status = 0;         /**< 磁铁状态 0x0B（正常为 0x20） */
 volatile HAL_StatusTypeDef g_i2c_ret    = HAL_OK;    /**< I2C 读取返回值（0=HAL_OK） */
-volatile float             g_target_deg = 0.0f;      /**< 锁定目标角度 (°)，可直接改初值或在 Keil Watch 在线修改 */
+volatile float             g_target_vel = 10.0f;      /**< 目标机械角速度 (rad/s，约 48 RPM)，可直接改初值或在 Keil Watch 在线修改 */
+volatile float             g_vel_rad    = 0.0f;      /**< 实测滤波后机械角速度 (rad/s) */
 volatile HAL_StatusTypeDef g_align_ret  = HAL_ERROR; /**< 上电校准状态（0=HAL_OK） */
 InlineCurrentSense_t       g_current    = {0};       /**< 两相原始 ADC 与三相电流 (A) */
 volatile HAL_StatusTypeDef g_cs_ret     = HAL_ERROR; /**< ADC 电流采样返回值（0=HAL_OK） */
@@ -135,7 +142,8 @@ int main(void)
   }
 
   uint16_t last_us     = __HAL_TIM_GET_COUNTER(&htim3); /* 校准结束后再取起始时间戳，避免首拍 dt 异常 */
-  uint16_t led_cnt     = 0;
+  uint16_t rtt_cnt     = 0;                        /* RTT 二进制波形输出分频计数（2 ms = 500 Hz） */
+  uint16_t led_cnt     = 0;                        /* LED 心跳与磁铁状态刷新计数（500 ms = 2 Hz） */
   uint8_t  i2c_err_cnt = 0;                        /* 连续 I2C 通信失败计数，用于掉线断电保护 */
   /* USER CODE END 2 */
 
@@ -164,28 +172,35 @@ int main(void)
 
         if (g_align_ret == HAL_OK)
         {
-          /* 将目标角度 (°) 转为弧度，按实测周期 dt_us 执行位置闭环锁定 */
-          foc_position_lock(g_target_deg * (AS5600_TWO_PI / 360.0f), rad,
-                            (float)dt_us * 1e-6f);
+          /* 按实测周期 dt_us 执行闭环速度 PI 控制（单位 rad/s） */
+          g_vel_rad = foc_velocity_control(g_target_vel, rad, (float)dt_us * 1e-6f);
         }
       }
       else if (++i2c_err_cnt >= 20U)
       {
-        /* 连续 20 ms 读不到编码器时切断相电压，防止直流锁死发热 */
+        /* 连续 20 ms 读不到编码器时切断相电压并清零速度环积分，防止失控与恢复猛冲 */
         set_phase_voltage(0.0f, 0.0f, 0.0f);
+        foc_velocity_reset();
       }
 
-      /* 每 1 ms 采样一次两相 ADC 原始值并换算三相电流（供 Keil Watch 与串口监控） */
+      /* 每 1 ms 采样一次两相 ADC 原始值并换算三相电流（供 Keil Watch 与 RTT 监控） */
       g_cs_ret = inline_current_sense_read(&g_current);
 
-      if (++led_cnt >= 500U) /* 每 0.5 s 翻转 LED0 作为运行心跳，并刷新磁铁状态与串口输出 */
+      if (++rtt_cnt >= 2U) /* 每 2 ms (500 Hz) 发送 VOFA+ JustFloat 二进制帧，耗时约 3 us */
+      {
+        rtt_cnt = 0;
+        RttJustFloatFrame_t frame = {
+          { g_current.iu, g_current.iv, g_current.iw, g_target_vel, g_vel_rad },
+          { 0x00U, 0x00U, 0x80U, 0x7FU }
+        };
+        SEGGER_RTT_Write(0, &frame, sizeof(frame));
+      }
+
+      if (++led_cnt >= 500U) /* 每 0.5 s 翻转 LED0 作为运行心跳，并刷新磁铁状态 */
       {
         led_cnt = 0;
         HAL_GPIO_TogglePin(LED0_GPIO_Port, LED0_Pin);
         as5600_read_status((uint8_t *)&g_mag_status);
-        printf("angle:%.2f | raw W:%u V:%u | Iu:%.3f Iv:%.3f Iw:%.3f\r\n",
-               g_angle_deg, g_current.raw_w, g_current.raw_v,
-               g_current.iu, g_current.iv, g_current.iw);
       }
     }
   }

@@ -27,6 +27,8 @@ Purpose : User configuration file for RTT.
 *
 **********************************************************************
 */
+/* 2 KB up-buffer holds ~170 ms at 500 Hz (24 B/frame) to prevent drops under USB jitter. */
+#define BUFFER_SIZE_UP                            (2048)
 
 #endif
 /*************************** End of file ****************************/
