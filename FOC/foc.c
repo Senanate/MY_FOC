@@ -1,6 +1,7 @@
 #include "foc.h"
 #include "as5600.h"
 #include "filter.h"
+#include "pid.h"
 
 #define TWO_PI      6.2831853f
 #define PWM_PERIOD  1440.0f    // TIM2 ARR 计数值，对应 100% 占空比
@@ -8,6 +9,8 @@
 
 #define U_DC        12.0f   // 母线电压 (V)
 #define U_LIMIT     2.0f    // 相电压限幅 (V)：先限在 1.5V，避免归位/反转电流拉垮限流电源
+#define U_MAX_SAFE  (U_DC * 0.577f)                                 // 最大不失真相电压 (U_DC / sqrt(3))
+#define U_MAX       ((U_LIMIT < U_MAX_SAFE) ? U_LIMIT : U_MAX_SAFE) // 实际允许的最大相电压幅值 (V)
 #define POLE_PAIRS  7       // 电机极对数（2804 云台电机通常为 7）
 #define U_ALIGN     1.5f    // 校准相电压 (V)
 #define POS_KP      15.0f   // 位置外环比例增益 (rad/s per rad)：误差 1 rad -> 目标转速 10 rad/s
@@ -19,10 +22,12 @@
 static float shaft_angle  = 0.0f; // 开环模式累计机械角度 (rad)
 static float s_zero_el    = 0.0f; // 电角度零偏 (rad)，由 foc_align_sensor() 校准得到
 static float s_sensor_dir = 1.0f; // 编码器方向 (+1/-1)，确保闭环换相为负反馈
-static float           s_prev_angle   = 0.0f;                 // 上一周期机械角度 (rad)，用于差分求角速度
-static uint8_t         s_vel_ready    = 0U;                   // s_prev_angle 是否已同步，防止掉线恢复首拍差分尖峰
-static float           s_vel_integral = 0.0f;                 // 速度环 PI 积分累计项 (V)
-static LowPassFilter_t s_vel_lpf      = {VEL_LPF_TF, 0.0f};   // 速度一阶低通滤波器
+static float           s_prev_angle  = 0.0f;                                             // 上一周期机械角度 (rad)，用于差分求角速度
+static uint8_t         s_vel_ready   = 0U;                                               // s_prev_angle 是否已同步，防止掉线恢复首拍差分尖峰
+static LowPassFilter_t s_vel_lpf     = {VEL_LPF_TF, 0.0f};                               // 速度一阶低通滤波器
+static PIDController_t s_pos_pid     = {POS_KP, 0.0f,   0.0f, VEL_LIMIT, 0.0f, 0.0f, 0U}; // 位置外环 P 控制器（输出限速）
+static PIDController_t s_pos_vel_pid = {VEL_KP, 0.0f,   0.0f, U_MAX,     0.0f, 0.0f, 0U}; // 位置模式速度内环 P 控制器（等效阻尼）
+static PIDController_t s_vel_pid     = {VEL_KP, VEL_KI, 0.0f, U_MAX,     0.0f, 0.0f, 0U}; // 速度闭环 PI 控制器
 
 
 // 角度归一化到 [0, 2*PI)
@@ -36,8 +41,7 @@ static float normalize_angle(float angle)
 void set_phase_voltage(float Uq, float Ud, float angle_el)
 {
     // 限幅保护，最大不失真相电压为 U_DC / sqrt(3) ≈ 0.577 * U_DC
-    float u_max_safe = U_DC * 0.577f;
-    float limit = (U_LIMIT < u_max_safe) ? U_LIMIT : u_max_safe;
+    float limit = U_MAX;
     if (Uq >  limit) Uq =  limit;
     if (Uq < -limit) Uq = -limit;
     if (Ud >  limit) Ud =  limit;
@@ -172,22 +176,20 @@ void foc_position_lock(float target_rad, float angle_rad, float Ts)
     float vel_filt = lpf_update(&s_vel_lpf, vel_raw, Ts);
 
     // 位置外环 P（带限速）+ 速度内环 P：线性区内等价于高阻尼 PD，大误差时限速防过冲与大电流
-    float pos_err    = target_rad - angle_rad;
-    float vel_target = POS_KP * pos_err;
-    if (vel_target >  VEL_LIMIT) vel_target =  VEL_LIMIT;
-    if (vel_target < -VEL_LIMIT) vel_target = -VEL_LIMIT;
-
-    float uq = VEL_KP * (vel_target - vel_filt);
+    float vel_target = pid_update(&s_pos_pid, target_rad - angle_rad, Ts);
+    float uq         = pid_update(&s_pos_vel_pid, vel_target - vel_filt, Ts);
 
     // 复用闭环换相输出（内部已做方向修正与 U_LIMIT 限幅）
     foc_set_torque(uq, angle_rad);
 }
 
-// 复位速度环内部状态（上电校准完成或通信故障断电后调用，防积分残留与首拍尖峰）
+// 复位控制器与速度滤波状态（上电校准完成或通信故障断电后调用，防积分残留与首拍尖峰）
 void foc_velocity_reset(void)
 {
-    s_vel_integral = 0.0f;
-    s_vel_ready    = 0U;
+    pid_reset(&s_vel_pid);
+    pid_reset(&s_pos_pid);
+    pid_reset(&s_pos_vel_pid);
+    s_vel_ready = 0U;
     lpf_init(&s_vel_lpf, VEL_LPF_TF);
 }
 
@@ -211,32 +213,7 @@ float foc_velocity_control(float target_vel, float angle_rad, float Ts)
     s_prev_angle = angle_rad;
 
     float vel_filt = lpf_update(&s_vel_lpf, vel_raw, Ts);
-    float vel_err  = target_vel - vel_filt;
-
-    float u_max_safe = U_DC * 0.577f;
-    float u_max      = (U_LIMIT < u_max_safe) ? U_LIMIT : u_max_safe;
-
-    float p_term = VEL_KP * vel_err;
-    float i_next = s_vel_integral + VEL_KI * vel_err * Ts;
-    if (i_next >  u_max) i_next =  u_max;
-    if (i_next < -u_max) i_next = -u_max;
-
-    // 条件积分抗饱和：输出限幅时仅允许向退饱和方向积分，防堵转松手猛冲
-    float uq = p_term + i_next;
-    if (uq > u_max)
-    {
-        uq = u_max;
-        if (vel_err < 0.0f) s_vel_integral = i_next;
-    }
-    else if (uq < -u_max)
-    {
-        uq = -u_max;
-        if (vel_err > 0.0f) s_vel_integral = i_next;
-    }
-    else
-    {
-        s_vel_integral = i_next;
-    }
+    float uq       = pid_update(&s_vel_pid, target_vel - vel_filt, Ts);
 
     foc_set_torque(uq, angle_rad);
     return vel_filt;
