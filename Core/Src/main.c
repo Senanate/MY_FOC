@@ -156,11 +156,18 @@ int main(void)
     /* USER CODE BEGIN 3 */
     uint16_t now_us = __HAL_TIM_GET_COUNTER(&htim3);
     uint16_t dt_us  = (uint16_t)(now_us - last_us);
-    if (dt_us >= 1000U) /* 每 1 ms (1 kHz) 读取编码器并更新一次位置闭环 */
+    if (dt_us >= 1000U) /* 每 1 ms (1 kHz) 读取编码器并更新一次速度闭环 */
     {
-      uint16_t raw = 0;
-      float    rad = 0.0f;
+      uint16_t raw     = 0;
+      float    rad     = 0.0f;
+      float    cmd_vel = 0.0f;
       last_us = now_us;
+
+      /* 非阻塞读取 RTT 下行转速指令（不回发文本，避免打断 500 Hz JustFloat 二进制流） */
+      if (rtt_cmd_poll(&cmd_vel))
+      {
+        g_target_vel = cmd_vel;
+      }
 
       g_i2c_ret = as5600_get_angle(&rad, &raw);
       if (g_i2c_ret == HAL_OK)

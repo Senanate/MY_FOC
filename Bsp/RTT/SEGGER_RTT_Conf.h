@@ -27,8 +27,11 @@ Purpose : User configuration file for RTT.
 *
 **********************************************************************
 */
-/* 2 KB up-buffer holds ~170 ms at 500 Hz (24 B/frame) to prevent drops under USB jitter. */
+/* 上行缓冲 2 KB：500 Hz（24 B/帧）下可缓存约 170 ms，防止 USB 抖动丢帧 */
 #define BUFFER_SIZE_UP                            (2048)
+
+/* 下行缓冲 64 B：默认仅 16 B，适当放大以防上位机连续下发控制命令时截断 */
+#define BUFFER_SIZE_DOWN                          (64)
 
 #endif
 /*************************** End of file ****************************/
