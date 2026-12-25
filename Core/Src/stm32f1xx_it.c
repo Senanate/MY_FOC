@@ -22,6 +22,7 @@
 #include "stm32f1xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "InlineCurrentSense.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -55,6 +56,7 @@
 /* USER CODE END 0 */
 
 /* External variables --------------------------------------------------------*/
+extern ADC_HandleTypeDef hadc1;
 extern UART_HandleTypeDef huart1;
 /* USER CODE BEGIN EV */
 
@@ -197,6 +199,26 @@ void SysTick_Handler(void)
 /* For the available peripheral interrupt handler names,                      */
 /* please refer to the startup file (startup_stm32f1xx.s).                    */
 /******************************************************************************/
+
+/**
+  * @brief This function handles ADC1 and ADC2 global interrupts.
+  */
+void ADC1_2_IRQHandler(void)
+{
+  /* USER CODE BEGIN ADC1_2_IRQn 0 */
+  /*直接处理 JEOC: 规避F1HAL 在 JAUTO=0 时误关 JEOC 中断的 Bug，并降低 25 kHz 中断耗时*/
+  if(__HAL_ADC_GET_FLAG(&hadc1, ADC_FLAG_JEOC) != RESET)
+  {
+    __HAL_ADC_CLEAR_FLAG(&hadc1, ADC_FLAG_JSTRT | ADC_FLAG_JEOC);
+    inline_current_sense_irq_handler();//25 kHz JEOC 中断入口：直接读注入寄存器累加，耗时 < 2 us
+    return;
+  }
+  /* USER CODE END ADC1_2_IRQn 0 */
+  HAL_ADC_IRQHandler(&hadc1);
+  /* USER CODE BEGIN ADC1_2_IRQn 1 */
+
+  /* USER CODE END ADC1_2_IRQn 1 */
+}
 
 /**
   * @brief This function handles USART1 global interrupt.

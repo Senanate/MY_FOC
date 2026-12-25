@@ -37,7 +37,7 @@
 /* USER CODE BEGIN PTD */
 typedef struct
 {
-  float   ch[5];    /* VOFA+ JustFloat 通道: Iu, Iv, Iw, target_vel, vel_rad */
+  float   ch[5];    /* VOFA+ JustFloat 5 通道（力矩环: Id, Iq, target_iq, Iu, Iv；速度环: Id, Iq, Iu, Iv, vel） */
   uint8_t tail[4];  /* 固定帧尾 0x00, 0x00, 0x80, 0x7F */
 } RttJustFloatFrame_t;
 
@@ -46,7 +46,9 @@ typedef char rtt_frame_size_assert[(sizeof(RttJustFloatFrame_t) == 24U) ? 1 : -1
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-
+#define FOC_MODE_VELOCITY  0U  /**< 速度 PI 闭环 + 开环 Id/Iq 校验模式 */
+#define FOC_MODE_TORQUE    1U  /**< 电流力矩 PI 闭环模式 (Id = 0, Iq = g_target_iq) */
+#define FOC_RUN_MODE       FOC_MODE_TORQUE
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -67,6 +69,9 @@ volatile float             g_vel_rad    = 0.0f;      /**< 实测滤波后机械�
 volatile HAL_StatusTypeDef g_align_ret  = HAL_ERROR; /**< 上电校准状态（0=HAL_OK） */
 InlineCurrentSense_t       g_current    = {0};       /**< 两相原始 ADC 与三相电流 (A) */
 volatile HAL_StatusTypeDef g_cs_ret     = HAL_ERROR; /**< ADC 电流采样返回值（0=HAL_OK） */
+volatile float             g_target_iq  = 0.0f;      /**< 目标 q 轴力矩电流 Iq (A)，上电默认 0A 保安全，可通过 RTT/Watch 修改 */
+volatile float             g_id_amp     = 0.0f;      /**< 实测 d 轴电流 Id (A)，力矩环下闭环控制在 0 附近 */
+volatile float             g_iq_amp     = 0.0f;      /**< 实测 q 轴电流 Iq (A)，力矩环下跟踪 g_target_iq */
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -116,18 +121,21 @@ int main(void)
   MX_ADC1_Init();
   /* USER CODE BEGIN 2 */
   SEGGER_RTT_Init();
-  /* 此时 MX_GPIO_Init 已将 DRV_EN 拉低，驱动器高阻无电流，适合做 ADC 自校准与 0A 零偏标定 */
+
+  /* 先启动 TIM2 PWM（零相电压，TIM2_CH4 已开始 25 kHz 触发 ADC），同时保持 DRV_EN 为低电平（无电流） */
+  HAL_TIM_Base_Start(&htim3);                      /* 启动 TIM3 (1 us 计数) 用于 1 kHz 控制定时 */
+  HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);        /* 启动三相 SVPWM 输出 */
+  HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_2);
+  HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_3);
+  set_phase_voltage(0.0f, 0.0f, 0.0f);             /* 保持 50% 对称零电压，使能 DRV8313 瞬间无冲击 */
+
+  /* 在 DRV_EN 拉低、TIM2_TRGO 真实硬件触发链路下完成 ADC 自校准与 128 拍 0A 零偏标定 */
   float off_w = 0.0f;
   float off_v = 0.0f;
   g_cs_ret = inline_current_sense_init(&off_w, &off_v);
   printf("cs_init ret:%d off_w:%.1f off_v:%.1f\r\n", (int)g_cs_ret, off_w, off_v);
 
-  HAL_TIM_Base_Start(&htim3);                      /* 启动 TIM3 (1 us 计数) 用于 1 kHz 控制定时 */
-  HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);        /* 启动三相 SVPWM 输出 */
-  HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_2);
-  HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_3);
   HAL_GPIO_WritePin(DRV_EN_GPIO_Port, DRV_EN_Pin, GPIO_PIN_SET); /* 使能电机驱动芯片 */
-  set_phase_voltage(0.0f, 0.0f, 0.0f);             /* 先输出零相电压，防止使能瞬间冲击 */
 
   g_i2c_ret = as5600_init();                       /* 初始化 AS5600 多圈计数参考位置 */
   as5600_read_status((uint8_t *)&g_mag_status);
@@ -141,6 +149,8 @@ int main(void)
     HAL_GPIO_WritePin(DRV_EN_GPIO_Port, DRV_EN_Pin, GPIO_PIN_RESET);
   }
 
+  /* 丢弃电角度校准期间累计的电流中断样本，避免主循环首拍混入校准电流 */
+  (void)inline_current_sense_read(&g_current);
   uint16_t last_us     = __HAL_TIM_GET_COUNTER(&htim3); /* 校准结束后再取起始时间戳，避免首拍 dt 异常 */
   uint16_t rtt_cnt     = 0;                        /* RTT 二进制波形输出分频计数（2 ms = 500 Hz） */
   uint16_t led_cnt     = 0;                        /* LED 心跳与磁铁状态刷新计数（500 ms = 2 Hz） */
@@ -156,18 +166,28 @@ int main(void)
     /* USER CODE BEGIN 3 */
     uint16_t now_us = __HAL_TIM_GET_COUNTER(&htim3);
     uint16_t dt_us  = (uint16_t)(now_us - last_us);
-    if (dt_us >= 1000U) /* 每 1 ms (1 kHz) 读取编码器并更新一次速度闭环 */
+    if (dt_us >= 1000U) /* 每 1 ms (1 kHz) 执行一次 FOC 控制循环 */
     {
       uint16_t raw     = 0;
       float    rad     = 0.0f;
-      float    cmd_vel = 0.0f;
+      float    cmd_val = 0.0f;
       last_us = now_us;
 
-      /* 非阻塞读取 RTT 下行转速指令（不回发文本，避免打断 500 Hz JustFloat 二进制流） */
-      if (rtt_cmd_poll(&cmd_vel))
+      /* 非阻塞读取 RTT 下行指令（不回发文本，避免打断 500 Hz JustFloat 二进制流） */
+#if (FOC_RUN_MODE == FOC_MODE_TORQUE)
+      if (rtt_cmd_poll(&cmd_val, RTT_TARGET_IQ_MAX))
       {
-        g_target_vel = cmd_vel;
+        g_target_iq = cmd_val;
       }
+#else
+      if (rtt_cmd_poll(&cmd_val, RTT_TARGET_VEL_MAX))
+      {
+        g_target_vel = cmd_val;
+      }
+#endif
+
+      /* 每 1 ms 原子取出 25 kHz 硬件中断过采样平均后的三相电流（持续排空防累加溢出） */
+      g_cs_ret = inline_current_sense_read(&g_current);
 
       g_i2c_ret = as5600_get_angle(&rad, &raw);
       if (g_i2c_ret == HAL_OK)
@@ -179,25 +199,48 @@ int main(void)
 
         if (g_align_ret == HAL_OK)
         {
-          /* 按实测周期 dt_us 执行闭环速度 PI 控制（单位 rad/s） */
-          g_vel_rad = foc_velocity_control(g_target_vel, rad, (float)dt_us * 1e-6f);
+          float dt_s = (float)dt_us * 1e-6f;
+#if (FOC_RUN_MODE == FOC_MODE_TORQUE)
+          /* 阶段 2：Id = 0、Iq = g_target_iq 电流力矩 PI 闭环 */
+          if (g_cs_ret == HAL_OK)
+          {
+            float id = 0.0f;
+            float iq = 0.0f;
+            foc_current_control(g_target_iq, g_current.iu, g_current.iv, g_current.iw, rad, dt_s, &id, &iq);
+            g_id_amp = id;
+            g_iq_amp = iq;
+          }
+#else
+          /* 阶段 1：速度 PI 闭环运行 + 开环计算 Id/Iq 校验极性与正交性 */
+          g_vel_rad = foc_velocity_control(g_target_vel, rad, dt_s);
+          if (g_cs_ret == HAL_OK)
+          {
+            float id = 0.0f;
+            float iq = 0.0f;
+            foc_clarke_park(g_current.iu, g_current.iv, g_current.iw, rad, &id, &iq);
+            g_id_amp = id;
+            g_iq_amp = iq;
+          }
+#endif
         }
       }
       else if (++i2c_err_cnt >= 20U)
       {
-        /* 连续 20 ms 读不到编码器时切断相电压并清零速度环积分，防止失控与恢复猛冲 */
+        /* 连续 20 ms 读不到编码器时切断相电压并清零控制器积分，防止失控与恢复猛冲 */
         set_phase_voltage(0.0f, 0.0f, 0.0f);
         foc_velocity_reset();
+        foc_current_reset();
       }
-
-      /* 每 1 ms 采样一次两相 ADC 原始值并换算三相电流（供 Keil Watch 与 RTT 监控） */
-      g_cs_ret = inline_current_sense_read(&g_current);
 
       if (++rtt_cnt >= 2U) /* 每 2 ms (500 Hz) 发送 VOFA+ JustFloat 二进制帧，耗时约 3 us */
       {
         rtt_cnt = 0;
         RttJustFloatFrame_t frame = {
-          { g_current.iu, g_current.iv, g_current.iw, g_target_vel, g_vel_rad },
+#if (FOC_RUN_MODE == FOC_MODE_TORQUE)
+          { g_id_amp, g_iq_amp, g_target_iq, g_current.iu, g_current.iv },
+#else
+          { g_id_amp, g_iq_amp, g_current.iu, g_current.iv, g_vel_rad },
+#endif
           { 0x00U, 0x00U, 0x80U, 0x7FU }
         };
         SEGGER_RTT_Write(0, &frame, sizeof(frame));
