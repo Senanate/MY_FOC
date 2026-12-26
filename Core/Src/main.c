@@ -69,8 +69,9 @@ volatile float             g_vel_rad    = 0.0f;      /**< 实测滤波后机械�
 volatile HAL_StatusTypeDef g_align_ret  = HAL_ERROR; /**< 上电校准状态（0=HAL_OK） */
 InlineCurrentSense_t       g_current    = {0};       /**< 两相原始 ADC 与三相电流 (A) */
 volatile HAL_StatusTypeDef g_cs_ret     = HAL_ERROR; /**< ADC 电流采样返回值（0=HAL_OK） */
-volatile float             g_target_iq  = 0.0f;      /**< 目标 q 轴力矩电流 Iq (A)，上电默认 0A 保安全，可通过 RTT/Watch 修改 */
-volatile float             g_id_amp     = 0.0f;      /**< 实测 d 轴电流 Id (A)，力矩环下闭环控制在 0 附近 */
+volatile float             g_target_id  = 0.0f;      /**< 目标 d 轴电流 Id (A)：代码写死初值（测大电流/解耦可直接改如 0.2f~0.4f，平时保持 0） */
+volatile float             g_target_iq  = 0.0f;      /**< 目标 q 轴力矩电流 Iq (A)：由 VOFA+ 通过 RTT 在线控制，上电默认 0A 保安全 */
+volatile float             g_id_amp     = 0.0f;      /**< 实测 d 轴电流 Id (A)，力矩环下跟踪 g_target_id */
 volatile float             g_iq_amp     = 0.0f;      /**< 实测 q 轴电流 Iq (A)，力矩环下跟踪 g_target_iq */
 /* USER CODE END PV */
 
@@ -202,12 +203,12 @@ int main(void)
         {
           float dt_s = (float)dt_us * 1e-6f;
 #if (FOC_RUN_MODE == FOC_MODE_TORQUE)
-          /* 阶段 2：Id = 0、Iq = g_target_iq 电流力矩 PI 闭环 */
+          /* 阶段 2：Id = g_target_id（代码设定）、Iq = g_target_iq（VOFA+ 在线控制）双路电流 PI 闭环 */
           if (g_cs_ret == HAL_OK)
           {
             float id = 0.0f;
             float iq = 0.0f;
-            foc_current_control(g_target_iq, g_current.iu, g_current.iv, g_current.iw, rad, dt_s, &id, &iq);
+            foc_current_control(g_target_id, g_target_iq, g_current.iu, g_current.iv, g_current.iw, rad, dt_s, &id, &iq);
             g_id_amp = id;
             g_iq_amp = iq;
           }

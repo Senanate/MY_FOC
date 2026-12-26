@@ -8,7 +8,7 @@
  * @{
  */
 #define RTT_TARGET_VEL_MAX  50.0f /**< 速度环允许的目标机械角速度上限 (rad/s，约 477 RPM)，防误输入猛冲 */
-#define RTT_TARGET_IQ_MAX   0.30f /**< 力矩环允许的目标 q 轴电流上限 (A)，匹配 U_LIMIT=2V 起步安全范围 */
+#define RTT_TARGET_IQ_MAX   0.60f /**< 力矩环允许的目标 q 轴电流上限 (A)，支持测至 0.5A 并防误输入 */
 #define RTT_CMD_BUF_SIZE    32U   /**< 单条文本指令最大行缓冲长度（含结束符 '\0'） */
 /** @} */
 

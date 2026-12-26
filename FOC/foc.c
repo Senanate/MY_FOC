@@ -9,7 +9,7 @@
 #define INV_SQRT3   0.5773503f // 1 / sqrt(3)，用于幅值不变 Clarke 变换
 
 #define U_DC        12.0f   // 母线电压 (V)
-#define U_LIMIT     2.0f    // 相电压限幅 (V)：先限在 1.5V，避免归位/反转电流拉垮限流电源
+#define U_LIMIT     4.5f    // 相电压限幅 (V)：留足 0.5A 大电流压降余量（仍低于 U_DC/sqrt(3)≈6.92V 线性上限）
 #define U_MAX_SAFE  (U_DC * 0.577f)                                 // 最大不失真相电压 (U_DC / sqrt(3))
 #define U_MAX       ((U_LIMIT < U_MAX_SAFE) ? U_LIMIT : U_MAX_SAFE) // 实际允许的最大相电压幅值 (V)
 #define POLE_PAIRS  7       // 电机极对数（2804 云台电机通常为 7）
@@ -205,8 +205,8 @@ void foc_current_reset(void)
     lpf_init(&s_iq_lpf, CURR_LPF_TF);
 }
 
-// 闭环电流力矩控制：Id = 0、Iq = target_iq，含高速电角度超前补偿
-void foc_current_control(float target_iq, float iu, float iv, float iw,
+// 闭环电流控制：Id = target_id、Iq = target_iq，含高速电角度超前补偿
+void foc_current_control(float target_id, float target_iq, float iu, float iv, float iw,
                          float angle_rad, float Ts, float *id_out, float *iq_out)
 {
     // 保护采样周期，避免异常间隔导致积分与速度差分突变
@@ -242,8 +242,8 @@ void foc_current_control(float target_iq, float iu, float iv, float iw,
     float id_filt = lpf_update(&s_id_lpf,  i_alpha * ca_p + i_beta * sa_p, Ts);
     float iq_filt = lpf_update(&s_iq_lpf, s_sensor_dir * (-i_alpha * sa_p + i_beta * ca_p), Ts);
 
-    // 4. d 轴跟踪 0A（最大转矩电流比），q 轴跟踪 target_iq（内置条件抗积分饱和与 U_MAX 限幅）
-    float ud = pid_update(&s_id_pid, 0.0f - id_filt, Ts);
+    // 4. d 轴跟踪 target_id，q 轴跟踪 target_iq（内置条件抗积分饱和与 U_MAX 限幅）
+    float ud = pid_update(&s_id_pid, target_id - id_filt, Ts);
     float uq = pid_update(&s_iq_pid, target_iq - iq_filt, Ts);
 
     // 5. 用超前补偿后的电角度输出三相 SVPWM，抵消 1 kHz 零阶保持相位滞后
