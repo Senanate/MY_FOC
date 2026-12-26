@@ -186,10 +186,11 @@ int main(void)
       }
 #endif
 
-      /* 每 1 ms 原子取出 25 kHz 硬件中断过采样平均后的三相电流（持续排空防累加溢出） */
-      g_cs_ret = inline_current_sense_read(&g_current);
-
+      /* 先排空上一拍旧电流累加器，再读 AS5600（耗时 ~0.45 ms），紧接着取走这 0.45 ms 窗口内的
+       * ~11 拍硬件同步采样均值，使电流与电角度采样中心时刻重合（消除 ~0.75 ms 时间错位） */
+      (void)inline_current_sense_read(&g_current);
       g_i2c_ret = as5600_get_angle(&rad, &raw);
+      g_cs_ret  = inline_current_sense_read(&g_current);
       if (g_i2c_ret == HAL_OK)
       {
         i2c_err_cnt = 0;

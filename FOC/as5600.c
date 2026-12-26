@@ -14,7 +14,11 @@ static int32_t  s_full_rotations = 0; /**< 累计完整旋转圈数（可正可�
  * @retval HAL_StatusTypeDef HAL 库 I2C 状态码
  */
 HAL_StatusTypeDef as5600_init(void) {
+  uint8_t conf_h=AS5600_CONF_FAST_FOC;
   uint16_t raw = 0;
+/* 写易失配置寄存器（不烧录 OTP），将默认 16x 慢滤波 (~2.2 ms) 切为 2x + 快速滤波 (~0.286 ms) */
+  (void)HAL_I2C_Mem_Write(&hi2c1, AS5600_I2C_ADDR, AS5600_REG_CONF_H,
+                          I2C_MEMADD_SIZE_8BIT, &conf_h, 1U, AS5600_I2C_TIMEOUT);
   HAL_StatusTypeDef ret = as5600_read_raw(&raw);
 
   if (ret == HAL_OK) {

@@ -19,9 +19,11 @@
 #define VEL_KP      0.25f   // 速度环比例增益 (V per rad/s)
 #define VEL_KI      1.50f   // 速度环积分增益 (V per rad)，消除稳态静差
 #define VEL_LPF_TF  0.010f  // 速度低通滤波时间常数 (s)，抑制 AS5600 12 位差分量化噪声
-#define CURR_KP     1.5f    // 电流环比例增益 (V/A)，保守起步防振荡
-#define CURR_KI     30.0f   // 电流环积分增益 (V/(A*s))，消除稳态静差
-#define CURR_LPF_TF 0.002f  // d/q 轴电流低通滤波时间常数 (s)，抑制 ADC 残留量化噪声
+#define CURR_KP         2.5f     // 电流环比例增益 (V/A)，提升高速抗扰带宽
+#define CURR_KI         80.0f    // 电流环积分增益 (V/(A*s))，更快把动态 Id 扰动压回 0
+#define CURR_LPF_TF     0.002f   // d/q 轴电流低通滤波时间常数 (s)，抑制 ADC 残留量化噪声
+#define CURR_ANG_LAG_S  0.00030f // AS5600 2x 滤波残余延迟 (s)，用于 Park 电角度前馈补偿
+#define CURR_PWM_LEAD_S 0.00025f // I2C 读完到写入 CCR 的后半程延迟 (s)，逆 Park 再叠加 0.5*Ts 保持延迟
 
 static float shaft_angle  = 0.0f; // 开环模式累计机械角度 (rad)
 static float s_zero_el    = 0.0f; // 电角度零偏 (rad)，由 foc_align_sensor() 校准得到
@@ -203,33 +205,49 @@ void foc_current_reset(void)
     lpf_init(&s_iq_lpf, CURR_LPF_TF);
 }
 
-// 闭环电流力矩控制：Id = 0、Iq = target_iq，双路 PI 调节并复用单次 sinf/cosf 输出 SVPWM
+// 闭环电流力矩控制：Id = 0、Iq = target_iq，含高速电角度超前补偿
 void foc_current_control(float target_iq, float iu, float iv, float iw,
                          float angle_rad, float Ts, float *id_out, float *iq_out)
 {
-    // 保护采样周期，避免异常间隔导致积分步长突变
+    // 保护采样周期，避免异常间隔导致积分与速度差分突变
     if (Ts <= 0.0f || Ts > 0.05f)
     {
         Ts = 0.001f;
     }
 
-    // 1. 计算真实电角度并只做一次 sinf/cosf，同时供 Park 与逆 Park 复用
-    float angle_el = normalize_angle(s_sensor_dir * (float)POLE_PAIRS * angle_rad - s_zero_el);
-    float sa = sinf(angle_el);
-    float ca = cosf(angle_el);
+    // 1. 复用速度滤波器估算当前机械角速度，用于高速换相的电角度滞后补偿
+    float vel_raw = 0.0f;
+    if (s_vel_ready)
+    {
+        vel_raw = (angle_rad - s_prev_angle) / Ts;
+    }
+    else
+    {
+        s_vel_ready = 1U;
+    }
+    s_prev_angle   = angle_rad;
+    float vel_filt = lpf_update(&s_vel_lpf, vel_raw, Ts);
 
-    // 2. 幅值不变 Clarke + Park 变换，并对 d/q 轴电流做一阶低通滤波抑制残留噪声
+    // 2. 分别计算 Park 采样电角度（补 AS5600 残余延迟）与逆 Park 输出电角度（再补 I2C 半程 + 0.5*Ts PWM 保持延迟）
+    float rad_park     = angle_rad + vel_filt * CURR_ANG_LAG_S;
+    float rad_inv      = rad_park  + vel_filt * (CURR_PWM_LEAD_S + 0.5f * Ts);
+    float angle_el_p   = normalize_angle(s_sensor_dir * (float)POLE_PAIRS * rad_park - s_zero_el);
+    float angle_el_inv = normalize_angle(s_sensor_dir * (float)POLE_PAIRS * rad_inv  - s_zero_el);
+    float sa_p = sinf(angle_el_p);
+    float ca_p = cosf(angle_el_p);
+
+    // 3. 幅值不变 Clarke + Park 变换，并对 d/q 轴电流做一阶低通滤波抑制残留噪声
     float i_alpha = iu;
     float i_beta  = INV_SQRT3 * (iv - iw);
-    float id_filt = lpf_update(&s_id_lpf,  i_alpha * ca + i_beta * sa, Ts);
-    float iq_filt = lpf_update(&s_iq_lpf, s_sensor_dir * (-i_alpha * sa + i_beta * ca), Ts);
+    float id_filt = lpf_update(&s_id_lpf,  i_alpha * ca_p + i_beta * sa_p, Ts);
+    float iq_filt = lpf_update(&s_iq_lpf, s_sensor_dir * (-i_alpha * sa_p + i_beta * ca_p), Ts);
 
-    // 3. d 轴跟踪 0A（最大转矩电流比），q 轴跟踪 target_iq（内置条件抗积分饱和与 U_MAX 限幅）
+    // 4. d 轴跟踪 0A（最大转矩电流比），q 轴跟踪 target_iq（内置条件抗积分饱和与 U_MAX 限幅）
     float ud = pid_update(&s_id_pid, 0.0f - id_filt, Ts);
     float uq = pid_update(&s_iq_pid, target_iq - iq_filt, Ts);
 
-    // 4. 将机械方向 uq 乘以 s_sensor_dir 还原到电角度坐标系 q 轴，复用 (sa, ca) 输出三相 SVPWM
-    set_phase_voltage_sc(s_sensor_dir * uq, ud, sa, ca);
+    // 5. 用超前补偿后的电角度输出三相 SVPWM，抵消 1 kHz 零阶保持相位滞后
+    set_phase_voltage_sc(s_sensor_dir * uq, ud, sinf(angle_el_inv), cosf(angle_el_inv));
 
     if (id_out != NULL) *id_out = id_filt;
     if (iq_out != NULL) *iq_out = iq_filt;
